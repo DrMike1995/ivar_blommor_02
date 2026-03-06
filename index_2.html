@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <title>Blomfinder — Ivar.E · NA24B</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300;1,400&family=DM+Mono:wght@300;400&display=swap" rel="stylesheet"/>
+  <style>
+    :root {
+      --black: #0a0c09;
+      --green-dark: #1a2b1a;
+      --green-mid: #2d4a2a;
+      --green-light: #4a7a42;
+      --cream: #e8e0cc;
+      --gold: #c8a84b;
+      --rose: #c26060;
+      --muted: rgba(232,224,204,0.45);
+      --glass: rgba(10,12,9,0.72);
+      --glass-light: rgba(10,12,9,0.5);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: var(--black);
+      font-family: 'DM Mono', monospace;
+      color: var(--cream);
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    /* ── CAMERA LAYER ── */
+    #video {
+      position: fixed;
+      inset: 0;
+      width: 100%; height: 100%;
+      object-fit: cover;
+      z-index: 0;
+    }
+
+    #canvas { display: none; }
+
+    /* ── VIGNETTE ── */
+    .vignette {
+      position: fixed; inset: 0; z-index: 1;
+      background: radial-gradient(ellipse at center,
+        transparent 38%,
+        rgba(0,0,0,0.6) 100%);
+      pointer-events: none;
+    }
+
+    /* ── HEADER ── */
+    header {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 10;
+      padding: env(safe-area-inset-top, 14px) 20px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, transparent 100%);
+    }
+
+    .header-title {
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 1.6rem;
+      font-weight: 300;
+      letter-spacing: 0.03em;
+      line-height: 1;
+      color: var(--cream);
+    }
+    .header-title em { font-style: italic; color: var(--gold); }
+
+    .header-meta { text-align: right; line-height: 1.4; }
+    .header-meta .name {
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 1rem; font-weight: 400;
+      color: var(--cream);
+      display: block;
+    }
+    .header-meta .class-tag {
+      font-size: 0.58rem;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    /* ── STATUS PILL ── */
+    #status-pill {
+      position: fixed;
+      top: calc(env(safe-area-inset-top, 14px) + 54px);
+      left: 50%; transform: translateX(-50%);
+      z-index: 10;
+      display: flex; align-items: center; gap: 7px;
+      background: var(--glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 20px;
+      padding: 6px 14px 6px 10px;
+      white-space: nowrap;
+      transition: opacity 0.5s;
+    }
+    #status-pill.hidden { opacity: 0; pointer-events: none; }
+
+    .pill-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%; flex-shrink: 0;
+    }
+    .pill-dot.loading { background: var(--gold); animation: blink 1.1s ease-in-out infinite; }
+    .pill-dot.ready   { background: #6abf60; }
+    .pill-dot.error   { background: var(--rose); }
+
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+    #status-text { font-size: 0.67rem; letter-spacing: 0.08em; color: var(--cream); opacity: 0.88; }
+
+    /* ── VIEWFINDER ── */
+    .finder-frame {
+      position: fixed;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -56%);
+      z-index: 3;
+      width: min(70vw, 250px);
+      aspect-ratio: 1;
+      pointer-events: none;
+    }
+    .finder-frame::before, .finder-frame::after,
+    .finder-frame .c-br, .finder-frame .c-bl {
+      content: ''; position: absolute;
+      width: 24px; height: 24px;
+      border-color: var(--gold); border-style: solid; opacity: 0.75;
+    }
+    .finder-frame::before { top:0; left:0;  border-width: 2px 0 0 2px; }
+    .finder-frame::after  { top:0; right:0; border-width: 2px 2px 0 0; }
+    .finder-frame .c-br   { bottom:0; right:0; border-width: 0 2px 2px 0; }
+    .finder-frame .c-bl   { bottom:0; left:0;  border-width: 0 0 2px 2px; }
+
+    .scan-beam {
+      position: absolute; left: 0; right: 0;
+      height: 1.5px;
+      background: linear-gradient(90deg, transparent, var(--gold), transparent);
+      opacity: 0; top: 0;
+    }
+    .finder-frame.scanning .scan-beam {
+      animation: scanBeam 1.5s ease-in-out;
+    }
+    @keyframes scanBeam {
+      0%   { top:0%;   opacity:0; }
+      10%  { opacity:0.9; }
+      90%  { opacity:0.9; }
+      100% { top:100%; opacity:0; }
+    }
+
+    /* ── RESULT CARD ── */
+    #result-overlay {
+      position: fixed;
+      bottom: 0; left: 0; right: 0;
+      z-index: 10;
+      padding: 0 16px calc(env(safe-area-inset-bottom, 16px) + 96px);
+      display: flex; flex-direction: column; align-items: center;
+      pointer-events: none;
+      transition: opacity 0.35s;
+    }
+    #result-overlay.hidden { opacity: 0; }
+
+    .result-card {
+      background: var(--glass);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 18px;
+      padding: 1rem 1.25rem 1.1rem;
+      width: 100%; max-width: 420px;
+    }
+
+    .result-label {
+      font-size: 0.58rem; letter-spacing: 0.22em;
+      text-transform: uppercase; color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+
+    .result-name {
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 2rem; font-weight: 300;
+      line-height: 1; margin-bottom: 0.55rem;
+    }
+    .result-name .fe { font-style: italic; color: var(--gold); }
+    .result-name.unknown .fe { color: var(--muted); }
+
+    .bar-row {
+      display: flex; align-items: center;
+      gap: 0.6rem; margin-bottom: 0.5rem;
+    }
+    .r-pct { font-size: 1.25rem; font-weight: 300; min-width: 50px; }
+
+    .bar-wrap {
+      flex: 1; height: 3px;
+      background: rgba(255,255,255,0.1);
+      border-radius: 2px; overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%; width: 0; border-radius: 2px;
+      transition: width 0.65s cubic-bezier(.23,1,.32,1);
+    }
+    .bar-fill.high    { background: linear-gradient(90deg,#6abf60,var(--gold)); }
+    .bar-fill.med     { background: linear-gradient(90deg,var(--gold),#e09040); }
+    .bar-fill.low     { background: linear-gradient(90deg,var(--rose),#e08060); }
+    .bar-fill.unknown { background: rgba(255,255,255,0.22); }
+
+    .cert-badge {
+      font-size: 0.58rem; letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 3px 9px; border-radius: 10px; border: 1px solid;
+      white-space: nowrap;
+    }
+    .cert-badge.high    { color:#6abf60; border-color:rgba(106,191,96,.3); background:rgba(106,191,96,.1); }
+    .cert-badge.med     { color:var(--gold); border-color:rgba(200,168,75,.3); background:rgba(200,168,75,.1); }
+    .cert-badge.low     { color:var(--rose); border-color:rgba(194,96,96,.3); background:rgba(194,96,96,.1); }
+    .cert-badge.unknown { color:var(--muted); border-color:rgba(232,224,204,.18); background:rgba(255,255,255,.05); }
+
+    .unknown-hint {
+      font-size: 0.67rem; color: var(--muted);
+      margin-top: 0.4rem; line-height: 1.55;
+      font-style: italic; display: none;
+    }
+
+    .mini-list {
+      margin-top: 0.65rem;
+      border-top: 1px solid rgba(255,255,255,0.07);
+      padding-top: 0.55rem;
+      display: flex; flex-direction: column; gap: 0.32rem;
+    }
+    .mini-row {
+      display: grid; grid-template-columns: 1fr 42px;
+      align-items: center; gap: 0.4rem;
+    }
+    .mini-name { font-size: 0.72rem; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+    .mini-name.top { color: var(--cream); }
+    .mini-pct  { font-size: 0.7rem; text-align: right; color: var(--muted); }
+    .mini-pct.top  { color: var(--cream); }
+
+    /* ── CONTROLS ── */
+    #controls {
+      position: fixed;
+      bottom: 0; left: 0; right: 0; z-index: 10;
+      padding: 12px 32px calc(env(safe-area-inset-bottom, 16px) + 12px);
+      display: flex; justify-content: center; align-items: center; gap: 28px;
+      background: linear-gradient(to top, rgba(0,0,0,0.65) 0%, transparent 100%);
+    }
+
+    #btn-live {
+      width: 70px; height: 70px;
+      border-radius: 50%;
+      border: 3px solid rgba(232,224,204,0.85);
+      background: transparent;
+      cursor: pointer; position: relative;
+      transition: transform 0.13s;
+      flex-shrink: 0;
+    }
+    #btn-live::after {
+      content: ''; position: absolute; inset: 7px;
+      border-radius: 50%; background: var(--cream);
+      transition: transform 0.13s, background 0.2s;
+    }
+    #btn-live.active::after { background: var(--gold); transform: scale(0.86); }
+    #btn-live:active { transform: scale(0.91); }
+
+    #btn-flip {
+      width: 46px; height: 46px; border-radius: 50%;
+      border: 1.5px solid rgba(255,255,255,0.22);
+      background: var(--glass-light);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      cursor: pointer; font-size: 1.3rem;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--cream); transition: transform 0.22s;
+    }
+    #btn-flip:active { transform: rotate(180deg) scale(0.9); }
+
+    .live-indicator {
+      width: 46px;
+      display: flex; align-items: center; gap: 5px;
+      font-size: 0.58rem; letter-spacing: 0.14em;
+      text-transform: uppercase; color: var(--rose);
+      opacity: 0; transition: opacity 0.3s;
+    }
+    .live-indicator.on { opacity: 1; }
+    .live-indicator::before {
+      content: ''; width: 7px; height: 7px;
+      border-radius: 50%; background: var(--rose); flex-shrink: 0;
+      animation: livePulse 1s ease-in-out infinite;
+    }
+    @keyframes livePulse { 0%,100%{opacity:1} 50%{opacity:0.25} }
+
+    /* ── PERMISSION SCREEN ── */
+    #perm-screen {
+      position: fixed; inset: 0; z-index: 20;
+      background: var(--black);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 1.1rem; padding: 2.5rem 2rem;
+      text-align: center;
+      transition: opacity 0.5s;
+    }
+    #perm-screen.gone { opacity: 0; pointer-events: none; }
+
+    .perm-icon { font-size: 3.8rem; }
+    .perm-title {
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 2rem; font-weight: 300; color: var(--cream);
+    }
+    .perm-title em { font-style: italic; color: var(--gold); }
+    .perm-sub {
+      font-size: 0.74rem; color: var(--muted);
+      line-height: 1.65; max-width: 290px;
+    }
+    #btn-start {
+      margin-top: 0.6rem;
+      padding: 0.9rem 2.5rem;
+      background: var(--green-mid);
+      border: 1px solid var(--green-light);
+      border-radius: 30px; color: var(--cream);
+      font-family: 'DM Mono', monospace;
+      font-size: 0.75rem; letter-spacing: 0.16em;
+      text-transform: uppercase; cursor: pointer;
+      transition: background 0.2s, transform 0.12s;
+    }
+    #btn-start:active { transform: scale(0.95); background: var(--green-light); }
+  </style>
+</head>
+<body>
+
+<canvas id="canvas" width="224" height="224"></canvas>
+
+<!-- Permission screen -->
+<div id="perm-screen">
+  <div class="perm-icon">🌿</div>
+  <h1 class="perm-title">Blom<em>finder</em></h1>
+  <p class="perm-sub">Rikta kameran mot en blomma — modellen identifierar den i realtid direkt i din webbläsare.</p>
+  <p class="perm-sub" style="font-size:0.63rem;opacity:0.55;">Kräver kameraåtkomst · Rekommenderas i Safari på iPhone</p>
+  <button id="btn-start">Starta kameran</button>
+</div>
+
+<!-- Video -->
+<video id="video" autoplay playsinline muted></video>
+<div class="vignette"></div>
+
+<!-- Header -->
+<header>
+  <div class="header-title">Blom<em>finder</em></div>
+  <div class="header-meta">
+    <span class="name">Ivar.E</span>
+    <span class="class-tag">NA24B</span>
+  </div>
+</header>
+
+<!-- Status pill -->
+<div id="status-pill">
+  <div class="pill-dot loading" id="pill-dot"></div>
+  <span id="status-text">Laddar modellen…</span>
+</div>
+
+<!-- Viewfinder -->
+<div class="finder-frame" id="finder">
+  <div class="c-br"></div>
+  <div class="c-bl"></div>
+  <div class="scan-beam"></div>
+</div>
+
+<!-- Results -->
+<div id="result-overlay" class="hidden">
+  <div class="result-card">
+    <p class="result-label">Identifierad blomma</p>
+    <p class="result-name" id="r-name"><span class="fe">—</span></p>
+    <div class="bar-row">
+      <span class="r-pct" id="r-pct">—</span>
+      <div class="bar-wrap"><div class="bar-fill" id="r-bar"></div></div>
+      <span class="cert-badge" id="r-cert"></span>
+    </div>
+    <p class="unknown-hint" id="r-hint"></p>
+    <div class="mini-list" id="r-list"></div>
+  </div>
+</div>
+
+<!-- Controls -->
+<div id="controls">
+  <div class="live-indicator" id="live-dot">LIVE</div>
+  <button id="btn-live"></button>
+  <button id="btn-flip">⟳</button>
+</div>
+
+<script>
+  const CLASS_NAMES  = ['Daisy','Maskros','Ros','Solros','Tulpan'];
+  const CLASS_EMOJI  = ['🌼','🌻','🌹','🌻','🌷'];
+  const THRESH_HIGH  = 0.75;
+  const THRESH_UNC   = 0.50;
+  const THRESH_VUNC  = 0.25;
+  const INTERVAL_MS  = 850;
+
+  let model = null, stream = null, timer = null;
+  let isLive = false, facingMode = 'environment';
+
+  const video   = document.getElementById('video');
+  const canvas  = document.getElementById('canvas');
+  const ctx     = canvas.getContext('2d');
+  const permScr = document.getElementById('perm-screen');
+  const pill    = document.getElementById('status-pill');
+  const pillDot = document.getElementById('pill-dot');
+  const pillTxt = document.getElementById('status-text');
+  const finder  = document.getElementById('finder');
+  const overlay = document.getElementById('result-overlay');
+  const rName   = document.getElementById('r-name');
+  const rPct    = document.getElementById('r-pct');
+  const rBar    = document.getElementById('r-bar');
+  const rCert   = document.getElementById('r-cert');
+  const rHint   = document.getElementById('r-hint');
+  const rList   = document.getElementById('r-list');
+  const liveDot = document.getElementById('live-dot');
+  const btnLive = document.getElementById('btn-live');
+  const btnFlip = document.getElementById('btn-flip');
+
+  /* ── STATUS ── */
+  function setStatus(state, msg) {
+    pillDot.className = 'pill-dot ' + state;
+    pillTxt.textContent = msg;
+    pill.classList.remove('hidden');
+    if (state === 'ready') setTimeout(() => pill.classList.add('hidden'), 2800);
+  }
+
+  /* ── LOAD MODEL ── */
+  async function loadModel() {
+    setStatus('loading', 'Laddar modellen…');
+    try {
+      model = await tf.loadLayersModel('tfjs_model/model.json');
+      const d = tf.zeros([1,224,224,3]);
+      model.predict(d).dispose(); d.dispose();
+      setStatus('ready', 'Modellen redo ✓');
+    } catch(e) {
+      setStatus('error', 'Kunde inte ladda modellen');
+      console.error(e);
+    }
+  }
+
+  /* ── CAMERA ── */
+  async function startCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width:{ideal:1280}, height:{ideal:720} },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      permScr.classList.add('gone');
+    } catch(e) {
+      setStatus('error', 'Kameraåtkomst nekad');
+      console.error(e);
+    }
+  }
+
+  /* ── INFERENCE ── */
+  function preprocess() {
+    ctx.drawImage(video, 0, 0, 224, 224);
+    return tf.tidy(() =>
+      tf.browser.fromPixels(canvas).toFloat().div(127.5).sub(1.0).expandDims(0)
+    );
+  }
+
+  async function runInference() {
+    if (!model || video.readyState < 2) return;
+    finder.classList.remove('scanning');
+    void finder.offsetWidth;
+    finder.classList.add('scanning');
+    const t = preprocess();
+    const p = model.predict(t);
+    const probs = Array.from(await p.data());
+    t.dispose(); p.dispose();
+    showResult(probs);
+  }
+
+  /* ── DISPLAY ── */
+  function showResult(probs) {
+    const idx = probs.indexOf(Math.max(...probs));
+    const prob = probs[idx];
+    const pct  = (prob * 100).toFixed(1);
+
+    let cls, label, isUnknown = false;
+    if      (prob >= THRESH_HIGH) { cls = 'high';    label = '✓ Hög säkerhet'; }
+    else if (prob >= THRESH_UNC)  { cls = 'med';     label = '~ Osäker'; }
+    else if (prob >= THRESH_VUNC) { cls = 'low';     label = '⚠ Mycket osäker'; }
+    else                          { cls = 'unknown'; label = '✕ Annat'; isUnknown = true; }
+
+    if (isUnknown) {
+      rName.className = 'result-name unknown';
+      rName.innerHTML = '❓ <span class="fe">Annat</span>';
+      rHint.textContent = 'Ingen känd blomma hittades. Rikta mot en daisy, maskros, ros, solros eller tulpan.';
+      rHint.style.display = 'block';
+    } else {
+      rName.className = 'result-name';
+      rName.innerHTML = CLASS_EMOJI[idx] + ' <span class="fe">' + CLASS_NAMES[idx] + '</span>';
+      rHint.style.display = 'none';
+    }
+
+    rPct.textContent = pct + '%';
+    rCert.textContent = label;
+    rCert.className = 'cert-badge ' + cls;
+    rBar.className = 'bar-fill ' + cls;
+    requestAnimationFrame(() => setTimeout(() => { rBar.style.width = pct + '%'; }, 30));
+
+    // top-3
+    const top3 = probs.map((p,i) => ({p,i})).sort((a,b) => b.p-a.p).slice(0,3);
+    rList.innerHTML = top3.map(({p,i}, r) => `
+      <div class="mini-row">
+        <span class="mini-name${r===0?' top':''}">${CLASS_EMOJI[i]} ${CLASS_NAMES[i]}</span>
+        <span class="mini-pct${r===0?' top':''}">${(p*100).toFixed(1)}%</span>
+      </div>`).join('');
+
+    overlay.classList.remove('hidden');
+  }
+
+  /* ── LIVE ── */
+  function startLive() {
+    if (!model) { setStatus('error','Modellen ej klar ännu'); pill.classList.remove('hidden'); return; }
+    isLive = true;
+    btnLive.classList.add('active');
+    liveDot.classList.add('on');
+    runInference();
+    timer = setInterval(runInference, INTERVAL_MS);
+  }
+
+  function stopLive() {
+    isLive = false;
+    btnLive.classList.remove('active');
+    liveDot.classList.remove('on');
+    clearInterval(timer);
+    finder.classList.remove('scanning');
+  }
+
+  btnLive.addEventListener('click', () => {
+    if (!stream) return;
+    isLive ? stopLive() : startLive();
+  });
+
+  btnFlip.addEventListener('click', async () => {
+    const was = isLive;
+    if (isLive) stopLive();
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    await startCamera();
+    if (was) startLive();
+  });
+
+  document.getElementById('btn-start').addEventListener('click', () => startCamera());
+
+  loadModel();
+</script>
+</body>
+</html>
